@@ -1,0 +1,20 @@
+name: Research probe (depth)
+
+on:
+  workflow_dispatch:
+    inputs:
+      region: { description: "Region code", type: string, default: "US-WA" }
+      n: { description: "Sites to sample", type: string, default: "600" }
+      deep: { description: "Also re-crawl misses deeper", type: boolean, default: true }
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python probe_depth.py ${{ github.event.inputs.region }} ${{ github.event.inputs.n }} ${{ github.event.inputs.deep == 'true' && '--deep' || '' }}
