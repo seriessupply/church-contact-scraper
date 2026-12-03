@@ -10,6 +10,10 @@ on:
         description: "Probe only (print schema and counts, write nothing)"
         type: boolean
         default: false
+      count:
+        description: "Market sizing: comma list of country codes to count (writes nothing)"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -29,9 +33,9 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt duckdb
       - name: Fetch
-        run: python overture_fetch.py ${{ github.event.inputs.probe == 'true' && '--probe' || '' }}
+        run: python overture_fetch.py ${{ github.event.inputs.probe == 'true' && '--probe' || '' }} ${{ github.event.inputs.count != '' && format('--count {0}', github.event.inputs.count) || '' }}
       - name: Save
-        if: github.event.inputs.probe != 'true'
+        if: github.event.inputs.probe != 'true' && github.event.inputs.count == ''
         run: |
           git config user.name "series-supply-bot"
           git config user.email "actions@users.noreply.github.com"

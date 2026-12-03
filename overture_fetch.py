@@ -62,6 +62,7 @@ def connect():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", action="store_true")
+    ap.add_argument("--count", default="", help="comma list of country codes: print church counts only, write nothing")
     args = ap.parse_args()
     rel = latest_release()
     src = f"{BUCKET}/{rel}/theme=places/type=place/*"
@@ -73,8 +74,11 @@ def main():
     # Nov 19, 2026 release: basic_category = christian_place_of_worship / place_of_worship / religious_organization,
     # taxonomy.primary = the specific kind (baptist_place_of_worship, monastery...).
     prim = "lower(coalesce(taxonomy.primary, ''))" if "taxonomy" in cols else "''"
-    where = (f"bbox.xmin > {BBOX[0]} AND bbox.xmax < {BBOX[2]} AND bbox.ymin > {BBOX[1]} AND bbox.ymax < {BBOX[3]} "
-             f"AND len(websites) > 0 AND addresses[1].country IN ('US','CA') "
+    cc = [c.strip().upper() for c in args.count.split(",") if c.strip()]
+    geo = "TRUE" if cc else f"bbox.xmin > {BBOX[0]} AND bbox.xmax < {BBOX[2]} AND bbox.ymin > {BBOX[1]} AND bbox.ymax < {BBOX[3]}"
+    countries = ", ".join(repr(c) for c in (cc or ["US", "CA"]))
+    where = (f"{geo} "
+             f"AND len(websites) > 0 AND addresses[1].country IN ({countries}) "
              f"AND basic_category IN ('christian_place_of_worship', 'place_of_worship', 'religious_organization') "
              f"AND {prim} NOT IN ({', '.join(repr(x) for x in EXCLUDE_PRIMARY)}) "
              f"AND NOT regexp_matches(lower(coalesce(names.primary,'')), '{NOT_CHURCH_RX}')")
@@ -84,6 +88,11 @@ def main():
          f"CASE WHEN len(phones) > 0 THEN phones[1] ELSE '' END AS phone, "
          f"addresses[1].locality AS city, addresses[1].region AS region, addresses[1].country AS country, "
          f"lower({cat_expr}) AS cat FROM {base} WHERE {where}{conf}")
+    if cc:   # market sizing only (Dec 3): churches with a website per country, and unique website domains
+        dom = "lower(regexp_extract(website, '^(?:https?://)?(?:www\\.)?([^/?#]+)', 1))"
+        for country, n, d in con.execute(f"SELECT country, count(*), count(DISTINCT {dom}) FROM ({q}) GROUP BY country ORDER BY 2 DESC").fetchall():
+            print(f"COUNT {country}: {n} churches with a website, {d} unique sites")
+        return
     if args.probe:
         print(con.execute(f"SELECT cat, count(*) n FROM ({q}) GROUP BY cat ORDER BY n DESC LIMIT 40").fetchall())
         print(con.execute(f"SELECT country, count(*) FROM ({q}) GROUP BY country").fetchall())
