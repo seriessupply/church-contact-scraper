@@ -414,7 +414,13 @@ def crawl_church(church, region_abbr, country):
         keep = a[:2]
     elif b:
         keep = b[:1]
-    else:  # general church emails (office@, info@) are no longer saved
+    elif cs:
+        # Tier C (Dec 3): the church has a youth ministry but no youth email we can see.
+        # Keep ONE general church inbox (office@ / info@ first) for a separate "please pass this to your youth leader" campaign.
+        # Never exported with Tier A/B; export_instantly.py only sends C when asked to (--tier-c).
+        cs.sort(key=lambda c: (0 if extract.is_general_inbox(c["email"]) else 1, 0 if c["email"].split("@")[1] not in FREE_MAIL else 1))
+        keep = cs[:1]
+    else:
         keep = []
 
     rows = []
