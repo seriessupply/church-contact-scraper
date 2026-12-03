@@ -197,6 +197,9 @@ def region_churches(code, progress):
         return ov
     osm = fetch_region(code)
     if osm is None:
+        if ov:   # Dec 3, 2026: OpenStreetMap's Overpass server down: carry on with Overture alone (next lap picks up OSM-only churches)
+            log(f"Overpass is down: using Overture only for {code}")
+            return ov
         return None
     if ov and "union_from" not in progress:
         progress["union_from"] = progress["region_index"]
