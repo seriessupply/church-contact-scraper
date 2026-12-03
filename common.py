@@ -99,6 +99,16 @@ class Sheet:
                 print(f"Sheet: added {res.get('added')} rows, skipped {res.get('skipped')} duplicates.")
         return ok
 
+    def takes_c(self):
+        """True once the sheet's Apps Script is the Dec 3, 2026 version that has a Tier C tab."""
+        if not self.enabled:
+            return False
+        try:
+            r = requests.get(self.url, params={"token": self.token, "ping": "1"}, timeout=60)
+            return bool(r.json().get("takes_c"))
+        except (requests.RequestException, ValueError):
+            return False
+
     def get_rows(self, status="new", tier="", limit=500):
         if not self.enabled:
             return None

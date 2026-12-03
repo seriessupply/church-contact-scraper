@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
+from datetime import date as _date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -72,14 +72,16 @@ FREE_MAIL = ("gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com", 
 
 PROGRESS_FILE = os.path.join(STATE_DIR, "progress.json")
 EMAILS_FILE = os.path.join(STATE_DIR, "contacted.txt")      # SHA-256 fingerprints, never plain emails
-DOMAINS_FILE = os.path.join(STATE_DIR, "domains.txt")       # fingerprints of church sites already crawled
+DOMAINS_FILE = os.path.join(STATE_DIR, "domains.txt")       # fingerprints of church sites already crawled ("fp" or "fp<TAB>date")
+RECRAWL_DAYS = 365   # each church site is crawled again after a year, to catch new youth pastors (they change often)
+LEGACY_DATE = "2000-01-01"   # lines from before Dec 3, 2026 have no date: eligible for one deeper re-crawl (15 pages + Tier C)
 CACHE_DIR = os.path.join(STATE_DIR, "cache")
 PENDING_FILE = os.path.join(OUTPUT_DIR, "pending_sheet.json")
 
-PER_SITE_SECONDS = 75
+PER_SITE_SECONDS = 150   # Dec 3, 2026: deeper crawl (was 75)
 REQUEST_TIMEOUT = 10
 DELAY = 1.0
-MAX_PAGES = 6
+MAX_PAGES = 15           # Dec 3, 2026: was 6; a test on 600 sites found ~30% more youth contacts at 15
 MAX_BYTES = 2_000_000
 
 
@@ -462,17 +464,29 @@ class Output:
         self.csv_path = os.path.join(OUTPUT_DIR, f"{local_today()}.csv")
         self.buffer = []
         self.emails = load_set(EMAILS_FILE)
-        self.domains = load_set(DOMAINS_FILE)
+        self.domains = {}   # fingerprint -> date last crawled (YYYY-MM-DD)
+        if os.path.exists(DOMAINS_FILE):
+            with open(DOMAINS_FILE, encoding="utf-8") as f:
+                for line in f:
+                    fp, _, d = line.strip().partition("\t")
+                    if fp:
+                        self.domains[fp] = max(self.domains.get(fp, ""), d or LEGACY_DATE)
+        self.cutoff = (_date.today() - timedelta(days=RECRAWL_DAYS)).isoformat()
+        self.takes_c = sheet.takes_c()
+        log("Sheet stores Tier C: " + ("yes" if self.takes_c else "no (update the Apps Script); C rows are held back and those sites re-crawled later"))
         self.counts = {"A": 0, "B": 0, "C": 0}
 
     def seen_domain(self, key):
-        return fingerprint(key) in self.domains
+        """Crawled within the last year? (older ones, and pre-Dec-3 ones, are crawled again)"""
+        return self.domains.get(fingerprint(key), "") > self.cutoff
 
-    def mark_domains(self, keys):
+    def mark_domains(self, keys, date=None):
+        date = date or _date.today().isoformat()
         with self.lock:
-            new = [fingerprint(k) for k in keys if fingerprint(k) not in self.domains]
-            self.domains.update(new)
-            append_lines(DOMAINS_FILE, new)
+            new = [fingerprint(k) for k in keys if self.domains.get(fingerprint(k), "") < date]
+            for fp in new:
+                self.domains[fp] = date
+            append_lines(DOMAINS_FILE, [f"{fp}\t{date}" for fp in new])
 
     def add(self, rows):
         """Save rows to CSV right away (so nothing is lost), queue them for the sheet."""
@@ -559,9 +573,13 @@ def main():
                 save_progress(progress)
                 log("Pass 2: Overture churches for the states done before Nov 19, 2026")
                 continue
-            progress["finished"] = True
-            stop_reason = "every US state and Canadian province is done"
-            break
+            # Dec 3, 2026: never "finished". Start another lap over every region; sites crawled in the last
+            # RECRAWL_DAYS are skipped, so each lap picks up new youth pastors (turnover) and anything missed before.
+            lap = max(3, progress.get("pass", 1) + 1)
+            progress.update({"pass": lap, "region_index": 0, "offset": 0, "finished": False})
+            save_progress(progress)
+            log(f"Every region done: starting lap {lap} (re-crawls sites not visited in {RECRAWL_DAYS} days)")
+            continue
         if progress.get("pass", 1) == 2 and progress["region_index"] >= progress.get("union_from", len(REGIONS)):
             progress["region_index"] = len(REGIONS)  # the rest already had Overture in pass 1
             continue
@@ -631,8 +649,11 @@ def main():
                         log(f"error on {churches[i].get('website')}: {e}")
                         rows, info = [], {"youth": False, "keys": []}
                     stats["sites"] += 1
+                    held_c = [r for r in rows if r["tier"] == "C"] if not out.takes_c else []
+                    if held_c:
+                        rows = [r for r in rows if r["tier"] != "C"]
                     if info.get("keys"):
-                        out.mark_domains(info["keys"])
+                        out.mark_domains(info["keys"], LEGACY_DATE if held_c else None)
                     if info.get("youth"):
                         stats["youth"] += 1
                     new = out.add(rows)

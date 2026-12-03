@@ -11,12 +11,12 @@ on:
         default: "0"
         required: false
       max_minutes:
-        description: "Time budget in minutes (normal 25; up to 330 for a big backlog run)"
-        default: "25"
+        description: "Time budget in minutes (normal 60; up to 330 for a big backlog run)"
+        default: "60"
         required: false
       workers:
-        description: "Sites crawled at once (normal 10; 20 for a big backlog run)"
-        default: "10"
+        description: "Sites crawled at once (normal 16; 20 for a big backlog run)"
+        default: "16"
         required: false
 
 permissions:
@@ -44,8 +44,8 @@ jobs:
           SHEET_URL: ${{ secrets.SHEET_URL }}
           SHEET_TOKEN: ${{ secrets.SHEET_TOKEN }}
           TEST_LIMIT: ${{ github.event.inputs.test_limit || '0' }}
-          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '25' }}
-          WORKERS: ${{ github.event.inputs.workers || '10' }}
+          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '60' }}
+          WORKERS: ${{ github.event.inputs.workers || '16' }}
         run: python scrape.py
 
       - name: Add the new youth pastors to the Instantly campaign
