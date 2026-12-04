@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--limit", type=int, default=int(os.environ.get("EXPORT_LIMIT") or 300))
     ap.add_argument("--include-b", action="store_true",
                     default=os.environ.get("INCLUDE_B", "").lower() in ("1", "true", "yes"))
+    ap.add_argument("--tiers", default=os.environ.get("EXPORT_TIERS") or "",
+                    help="Tiers to export, best first, e.g. A, AB, ABC (Dec 4, 2026: set nightly from Supabase switches)")
     ap.add_argument("--upload", action="store_true")
     args = ap.parse_args()
 
@@ -66,7 +68,7 @@ def main():
     if not sheet.enabled:
         print("SHEET_URL and SHEET_TOKEN are required.")
         return 1
-    tiers = "AB" if args.include_b else "A"
+    tiers = "".join(t for t in "ABC" if t in args.tiers.upper()) or ("AB" if args.include_b else "A")
     rows = sheet.get_rows(status="new", tier=tiers, limit=args.limit * 2)
     if rows is None:
         return 1
@@ -99,24 +101,40 @@ def main():
         if not key:
             print("CRM_EXPORT_KEY is not set yet, so nothing was uploaded or marked. The rows stay 'new'.")
             return 0
-        leads = [{"email": r["email"], "first_name": clean_first_name(r["first_name"], r["email"]),
-                  "company_name": r["church"], "website": r["website"], "city": r["city"],
-                  "state": r["state_province"], "role": r["role"]} for r in picked]
-        try:
-            resp = requests.post(IMPORT_URL, json={"key": key, "leads": leads}, timeout=280)
-            res = resp.json()
-        except (requests.RequestException, ValueError) as e:
-            print(f"!! Instantly upload failed ({e}). Nothing marked; the rows stay 'new' for next run.")
+        # One call per tier: A and B go to the youth pastor campaign, C (church offices) to its own campaign.
+        # A tier that Supabase has switched off answers 409 and its rows simply stay "new" for later.
+        accepted = []
+        for tier in "ABC":
+            group = [r for r in picked if (r.get("tier") or "A").upper() == tier]
+            if not group:
+                continue
+            leads = [{"email": r["email"], "first_name": clean_first_name(r["first_name"], r["email"]),
+                      "company_name": r["church"], "website": r["website"], "city": r["city"],
+                      "state": r["state_province"], "role": r["role"]} for r in group]
+            try:
+                resp = requests.post(IMPORT_URL, json={"key": key, "tier": tier, "leads": leads}, timeout=280)
+                res = resp.json()
+            except (requests.RequestException, ValueError) as e:
+                print(f"!! Tier {tier}: Instantly upload failed ({e}). Those rows stay 'new' for next run.")
+                continue
+            if resp.status_code == 409:
+                print(f"Tier {tier} is switched off in Supabase; {len(group)} rows stay 'new'.")
+                continue
+            inner = res.get("result") or {}
+            all_suppressed = resp.ok and res.get("sent") == 0 and res.get("suppressed")
+            ok = all_suppressed or (resp.ok and inner.get("status") == "success")
+            if not ok:
+                print(f"!! Tier {tier}: Instantly did not accept the upload. Those rows stay 'new' for next run.")
+                print("Instantly said:", str(res.get("error") or inner.get("status")), str(res.get("body", ""))[:300])
+                continue
+            accepted += group
+            print(f"Tier {tier}: uploaded {inner.get('leads_uploaded', 0)}, skipped (do-not-contact/claimed/seen) "
+                  f"{res.get('suppressed', 0)}, already there {inner.get('duplicated_leads', 0) or inner.get('skipped_count', 0)}, "
+                  f"invalid {inner.get('invalid_email_count', 0)}, room left in plan {inner.get('remaining_in_plan', '?')}")
+        if not accepted:
             return 1
-        inner = res.get("result") or {}
-        ok = resp.ok and (inner.get("status") == "success" or res.get("mode") == "single" and not res.get("failed_count"))
-        if not ok:
-            print("!! Instantly did not accept the upload. Nothing marked; the rows stay 'new' for next run.")
-            print("Instantly said:", str(res.get("error") or (res.get("result") or {}).get("status")), str(res.get("body", ""))[:300])
-            return 1
-        print(f"Instantly: uploaded {inner.get('leads_uploaded', res.get('added'))}, "
-              f"already there {inner.get('duplicated_leads', 0) or inner.get('skipped_count', 0)}, "
-              f"invalid {inner.get('invalid_email_count', 0)}, room left in plan {inner.get('remaining_in_plan', '?')}")
+        picked = accepted
+        emails = [r["email"] for r in picked]
     if not sheet.mark(emails, "Instantly"):
         print("!! The CSV was written but the sheet did not mark the rows. Don't upload it twice.")
         return 1
